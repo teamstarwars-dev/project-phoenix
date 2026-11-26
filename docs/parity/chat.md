@@ -230,3 +230,12 @@ Sources: `web.b63d846b329d6470.js` module 889558 (link click handler `Y`, `Maske
 | URL callout | 1px `--border-subtle`, radius 8, padding 16, margin-bottom 12, max-height 144, width 408–498, `overflow-wrap: anywhere`; `protocol//` body-md normal `--text-muted`, host body-md semibold `--text-default`, rest normal muted (protocol links swap the two weights) | same | ✅ |
 | trust checkbox | "Toujours faire confiance aux liens de **host**" (`ZgXDsI`, protocol `haA+Xw`); saved to `MaskedLinkStore` in localStorage, not the account | `checkbox_option_el`; saved to the local prefs (`trusted_domains`, `trusted_protocols`) | ✅ |
 | actions | full-width "Retour" (secondary) / "Visiter le site" ("Ouvrir le lien" for a protocol, primary) | same | ✅ |
+
+## Super reaction pill (wt/polish-mix, 26/11)
+
+| item | client | Phoenix | status |
+|---|---|---|---|
+| ambient effect | `00cd33034e754699.js` `ew`: on mount and every 5 s, roll `hash(now + channel + message + name) % 10 + min(count − 1, 4) > 7`, plays the RANDOM effect once per mounted pill; needs Animate Emoji only (reduced motion does not stop it) | `burst::mount` / `start_ambient`: one task per mounted pill rolls every 5 s without redrawing; only a winning roll starts the effect | ✅ |
+| tooltip | `eT` burst branch, CSS `377016` `_5l5ajC`: shown 750 ms after hover (200 ms hide grace, the popout stays while hovered), `--background-surface-high`, radius xs, `--shadow-border` + `--shadow-high`, padding 16, max 288; 32 px emoji + body-sm text 12 px apart (burst strings `z4q3+w` … `M8bwl+`, first 3 non-blocked reactors, `?type=1`); prompt row (border-top `--border-subtle`, pt 8, mt 12): sent `ZbNJXn` (Nitro wheel when premium), premium « Ajouter une super réaction » `kVfuVu` (clickable), no Nitro: `W1bMkq` + expressive « Débloquer avec Nitro » `mr4K7D` button (mt 8, full width); clicking the top row opens the reactions modal | `burst_tip::tooltip`, reactors fetched on hover | ✅ ⚠ the « Voir les détails de l'émoji » row of custom emoji is not drawn |
+| shake | `shake_UNkajC` .5 s: translate keyframes plus `rotate(0/−1/1/0/1/−1/0/−1/1/0/−1deg)`, default `ease` per keyframe | `burst::shake_offset` / `shake_rotation` (eased); the background and border are drawn as a rotated SVG while shaking | ✅ ⚠ the emoji and count stay unrotated (GPUI only rotates SVG) |
+| glow | `burstGlow_UNkajC` (inset 0, r 8, opacity .35, z −1) with `box-shadow: 0 0 16px accent`: an outer CSS shadow, so nothing is drawn inside the box | `burst_tip::glow` paints the shadow through four content masks around the box | ✅ |

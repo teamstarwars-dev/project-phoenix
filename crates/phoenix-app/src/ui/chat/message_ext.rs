@@ -295,13 +295,12 @@ pub fn on_right_click(entity: &Entity<PhoenixApp>, msg: &Message) -> impl Fn(&Mo
 }
 
 pub fn reactions(app: &PhoenixApp, entity: &Entity<PhoenixApp>, msg: &Message, after_accessory: bool) -> AnyElement {
-    let _ = app;
     let (ch, id) = (msg.channel, msg.id);
     let hc = crate::theme::high_contrast();
     let mut row = div().pt(z(if after_accessory { 8. } else { 4. })).pb(z(10.)).mb(z(-8.)).flex().flex_wrap().gap(z(4.)).items_center();
     for (ix, r) in msg.reactions.iter().enumerate() {
         if r.burst_count > 0 {
-            row = row.child(burst_pill(entity, msg, ix, r));
+            row = row.child(burst_pill(app, entity, msg, ix, r));
         }
         if r.count > 0 {
             row = row.child(normal_pill(entity, msg, ix, r));
@@ -392,7 +391,7 @@ fn normal_pill(entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate:
         .into_any_element()
 }
 
-fn burst_pill(entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate::model::Reaction) -> AnyElement {
+fn burst_pill(app: &PhoenixApp, entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate::model::Reaction) -> AnyElement {
     use crate::ui::burst;
     let (ch, id) = (msg.channel, msg.id);
     let hc = crate::theme::high_contrast();
@@ -409,6 +408,23 @@ fn burst_pill(entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate::
     let (rh, rc) = (r.clone(), r.clone());
     let accent = pal.map(|p| p.accent);
     let me_burst = r.me_burst;
+    let shake = match playing.as_ref().map(|(_, at)| *at) {
+        Some(at) if !crate::ui::settings::effects::reduced_motion() => Some((at.elapsed().as_secs_f32() / 0.5).min(1.)).filter(|t| *t < 1.),
+        _ => None,
+    };
+    let tilt = shake.map(burst::shake_rotation).filter(|_| pal.is_some());
+    let hover_key = key.clone();
+    let tip = crate::ui::burst_tip::tooltip(app, entity, msg, ix, r, &key);
+    let ambient = accent
+        .filter(|_| burst::ambient_active(&key))
+        .filter(|accent| {
+            let params = burst::Ambient { channel: ch, msg: id, token: r.emoji.to_string(), emoji_id: r.emoji_id, accent: *accent, count: r.burst_count };
+            burst::mount(&key, params)
+        })
+        .map(|_| {
+            let (e, k) = (entity.clone(), key.clone());
+            gpui::canvas(move |_, _, cx| cx.defer(move |cx| e.update(cx, |_, cx| burst::start_ambient(k, cx))), |_, _, _, _| {}).absolute().w_0().h_0()
+        });
     let pill = div().id(("reaction-burst", ix))
         .relative()
         .py(z(2.))
@@ -419,24 +435,28 @@ fn burst_pill(entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate::
         .gap(z(6.))
         .border_1()
         .cursor_pointer()
+        .child(crate::ui::burst_tip::probe(key.clone()))
+        .children(ambient)
         .map(|d| match pal {
-            Some(p) => d
-                .bg(p.background_rgba(p.opacity))
-                .border_color(if me_burst {
-                    gpui::Hsla::from(p.background_rgba(1.))
+            Some(p) => {
+                let border = if me_burst {
+                    Some(gpui::Hsla::from(p.background_rgba(1.)))
                 } else if hc {
-                    tk(idx::BORDER_SUBTLE)
+                    Some(tk(idx::BORDER_SUBTLE))
                 } else {
-                    gpui::transparent_black()
-                })
-                .when(!me_burst, |d| d.hover(move |s| s.border_color(tk(if hc { idx::BORDER_STRONG } else { idx::REACTION_BORDER_HOVER }))))
-                .child(div().absolute().inset_0().rounded(z(8.)).opacity(0.35).shadow(vec![gpui::BoxShadow {
-                    color: p.accent_rgba(1.).into(),
-                    offset: gpui::point(z(0.), z(0.)),
-                    blur_radius: z(16.),
-                    spread_radius: z(0.),
-                    inset: false,
-                }])),
+                    None
+                };
+                let d = match tilt {
+                    Some(deg) => d
+                        .border_color(gpui::transparent_black())
+                        .child(crate::ui::burst_tip::tilted(p.background_rgba(p.opacity).into(), border, deg)),
+                    None => d
+                        .bg(p.background_rgba(p.opacity))
+                        .border_color(border.unwrap_or(gpui::transparent_black()))
+                        .when(!me_burst, |d| d.hover(move |s| s.border_color(tk(if hc { idx::BORDER_STRONG } else { idx::REACTION_BORDER_HOVER })))),
+                };
+                d.child(crate::ui::burst_tip::glow(p.accent_rgba(1.).into()))
+            }
             None => d
                 .when(me_burst, |d| d.bg(tk(idx::REACTION_BACKGROUND_REACTED_DEFAULT)).border_color(tk(idx::REACTION_BORDER_REACTED_DEFAULT)))
                 .when(!me_burst, |d| {
@@ -454,23 +474,28 @@ fn burst_pill(entity: &Entity<PhoenixApp>, msg: &Message, ix: usize, r: &crate::
                 })
                 .child(SharedString::from(r.burst_count.to_string())),
         )
+        .children(tip)
         .on_hover(move |on, window, cx| {
             if crate::ui::states::set_hover(fade_key, *on) {
                 window.refresh();
             }
-            if *on && let Some(accent) = accent {
-                let rh = rh.clone();
-                e_hover.update(cx, |_, cx| burst::play(burst::Play { channel: ch, msg: id, token: &rh.emoji, emoji_id: rh.emoji_id, accent, kind: burst::Kind::Hover }, cx));
-            }
+            let rh = rh.clone();
+            let k = hover_key.clone();
+            let on = *on;
+            e_hover.update(cx, |a, cx| {
+                crate::ui::burst_tip::pill_hover(a, k, on, ch, id, &rh, cx);
+                if on && let Some(accent) = accent {
+                    burst::play(burst::Play { channel: ch, msg: id, token: &rh.emoji, emoji_id: rh.emoji_id, accent, kind: burst::Kind::Hover }, cx);
+                }
+            });
         })
         .on_click(move |_, _, cx| e_click.update(cx, |a, cx| a.toggle_burst_reaction(ch, id, &rc, cx)));
-    match playing.map(|(_, at)| at) {
-        Some(at) if !crate::ui::settings::effects::reduced_motion() => {
-            let t = (at.elapsed().as_secs_f32() / 0.5).min(1.);
+    match shake {
+        Some(t) => {
             let (dx, dy) = burst::shake_offset(t);
-            if t < 1. { pill.left(z(dx)).top(z(dy)).into_any_element() } else { pill.into_any_element() }
+            pill.left(z(dx)).top(z(dy)).into_any_element()
         }
-        _ => pill.into_any_element(),
+        None => pill.into_any_element(),
     }
 }
 

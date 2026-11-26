@@ -1438,6 +1438,7 @@ impl Render for PhoenixApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::perf::on_render(self.selected_channel.map(|c| c.0), true);
         ui::context_menu::begin_frame();
+        ui::burst::begin_frame();
         crate::auth::ensure_qr(self, cx);
         crate::theme::sync(&self.prefs, window, cx);
         crate::sounds::set_focused(window.is_window_active());

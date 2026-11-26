@@ -465,7 +465,8 @@ pub struct Play<'a> {
 }
 
 pub fn play(p: Play<'_>, cx: &mut Context<PhoenixApp>) {
-    if !allowed(cx) {
+    let ok = if p.kind == Kind::Random { crate::media::emoji::animate_emoji() } else { allowed(cx) };
+    if !ok {
         return;
     }
     let key = Key::new(p.channel, p.msg, p.token, p.emoji_id);
@@ -581,18 +582,116 @@ pub fn random_roll(now_ms: u128, channel: Id, msg: Id, name: &str, count: u32) -
     e > 7
 }
 
-pub fn ambient(key: &Key, p: Play<'_>, count: u32, cx: &mut Context<PhoenixApp>) {
-    if RANDOM_DONE.with(|d| d.borrow().contains(key)) {
+pub const AMBIENT_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug)]
+pub struct Ambient {
+    pub channel: Id,
+    pub msg: Id,
+    pub token: String,
+    pub emoji_id: Option<Id>,
+    pub accent: (u8, u8, u8),
+    pub count: u32,
+}
+
+struct Mounted {
+    frame: u64,
+    looping: bool,
+    params: Ambient,
+}
+
+thread_local! {
+    static FRAME: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MOUNTED: RefCell<HashMap<Key, Mounted>> = RefCell::new(HashMap::new());
+}
+
+pub fn begin_frame() {
+    FRAME.with(|f| f.set(f.get() + 1));
+}
+
+fn frame() -> u64 {
+    FRAME.with(std::cell::Cell::get)
+}
+
+pub fn ambient_active(key: &Key) -> bool {
+    !RANDOM_DONE.with(|d| d.borrow().contains(key)) && crate::media::emoji::animate_emoji()
+}
+
+pub fn mount(key: &Key, params: Ambient) -> bool {
+    let now = frame();
+    MOUNTED.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() > 512 {
+            m.retain(|_, v| v.looping);
+        }
+        match m.get_mut(key) {
+            Some(x) => {
+                x.frame = now;
+                x.params = params;
+                !x.looping
+            }
+            None => {
+                m.insert(key.clone(), Mounted { frame: now, looping: false, params });
+                true
+            }
+        }
+    })
+}
+
+fn still_mounted(key: &Key) -> Option<Ambient> {
+    let now = frame();
+    MOUNTED.with(|m| {
+        let mut m = m.borrow_mut();
+        let x = m.get_mut(key)?;
+        if x.frame < now {
+            x.looping = false;
+            return None;
+        }
+        Some(x.params.clone())
+    })
+}
+
+fn roll(key: &Key, a: &Ambient, cx: &mut Context<PhoenixApp>) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let name = crate::ui::chat::state::reaction_name(&a.token);
+    if !random_roll(now, a.channel, a.msg, &name, a.count) {
+        return false;
+    }
+    RANDOM_DONE.with(|d| d.borrow_mut().insert(key.clone()));
+    play(Play { channel: a.channel, msg: a.msg, token: &a.token, emoji_id: a.emoji_id, accent: a.accent, kind: Kind::Random }, cx);
+    true
+}
+
+pub fn start_ambient(key: Key, cx: &mut Context<PhoenixApp>) {
+    let started = MOUNTED.with(|m| {
+        m.borrow_mut().get_mut(&key).filter(|x| !x.looping).map(|x| {
+            x.looping = true;
+            x.params.clone()
+        })
+    });
+    let Some(first) = started else { return };
+    if !ambient_active(&key) || roll(&key, &first, cx) {
+        MOUNTED.with(|m| m.borrow_mut().remove(&key));
         return;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let name = crate::ui::chat::state::reaction_name(p.token);
-    if random_roll(now, p.channel, p.msg, &name, count) {
-        RANDOM_DONE.with(|d| d.borrow_mut().insert(key.clone()));
-        play(p, cx);
-    }
+    cx.spawn(async move |this, cx| {
+        loop {
+            cx.background_executor().timer(AMBIENT_EVERY).await;
+            let go = this.update(cx, |_, cx| match still_mounted(&key) {
+                Some(a) if ambient_active(&key) => !roll(&key, &a, cx),
+                _ => false,
+            });
+            if !matches!(go, Ok(true)) {
+                MOUNTED.with(|m| {
+                    if let Some(x) = m.borrow_mut().get_mut(&key) {
+                        x.looping = false;
+                    }
+                });
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 pub fn overlay(img: Arc<RenderImage>, emoji: f32) -> AnyElement {
@@ -633,12 +732,23 @@ pub const SHAKE: [(f32, f32); 11] = [
     (1., -1.),
 ];
 
-pub fn shake_offset(t: f32) -> (f32, f32) {
+pub const SHAKE_ROTATE: [f32; 11] = [0., -1., 1., 0., 1., -1., 0., -1., 1., 0., -1.];
+
+fn shake_segment(t: f32) -> (usize, f32) {
     let t = t.clamp(0., 1.) * 10.;
     let i = (t.floor() as usize).min(9);
-    let f = t - i as f32;
+    (i, crate::ui::states::cubic_bezier(0.25, 0.1, 0.25, 1.)(t - i as f32))
+}
+
+pub fn shake_offset(t: f32) -> (f32, f32) {
+    let (i, f) = shake_segment(t);
     let (a, b) = (SHAKE[i], SHAKE[i + 1]);
     (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+}
+
+pub fn shake_rotation(t: f32) -> f32 {
+    let (i, f) = shake_segment(t);
+    SHAKE_ROTATE[i] + (SHAKE_ROTATE[i + 1] - SHAKE_ROTATE[i]) * f
 }
 
 pub fn clear() {
@@ -728,5 +838,10 @@ mod tests {
         assert_eq!(shake_offset(0.), (1., 1.));
         assert_eq!(shake_offset(1.), (1., -1.));
         assert_eq!(shake_offset(0.1), (-1., -1.));
+        assert_eq!(shake_rotation(0.1), -1.);
+        assert_eq!(shake_rotation(0.2), 1.);
+        assert_eq!(shake_rotation(1.), -1.);
+        let mid = shake_rotation(0.15);
+        assert!(mid > -1. && mid < 1.);
     }
 }
